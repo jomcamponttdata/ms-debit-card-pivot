@@ -1,0 +1,44 @@
+@startuml 16-sequence-ms-debit-card
+title ms-debit-card - secuencia Parte III (final)
+
+actor "Postman" as User
+participant "DebitCardController" as Ctrl
+participant "DebitCardApplicationService" as Svc
+participant "AccountSnapshotApplicationService" as SnapSvc
+participant "RedisAccountSnapshotAdapter" as Cache
+database "PostgreSQL debit_card_db" as DB
+queue "Kafka" as Kafka
+participant "StreamBridge (boundedElastic)" as Bridge
+
+== 1. Consumo del read model de cuenta principal ==
+Kafka ->> SnapSvc : banking.account.opened.v1 / primary-changed.v1
+SnapSvc -> Cache : save(snapshot) o deleteByAccountId(previous)
+Cache -> DB : UPSERT / DELETE en account_snapshots
+Cache -> Cache : SET debit-card:account:* EX TTL
+
+== 2. Emitir tarjeta de debito ==
+User -> Ctrl : POST /api/v1/debit-cards
+Ctrl -> Svc : create(CreateDebitCardCommand, X-Customer-Id)
+Svc -> Cache : findByAccountId(accountId)
+alt Redis expire o falla
+  Cache -> DB : SELECT account_snapshots
+  Cache -> Cache : repuebla Redis
+end
+Cache --> Svc : AccountSnapshot (primary)
+Svc -> DB : INSERT debit_cards + card_usage (version = null)
+Svc -> Bridge : publishCardCreated (boundedElastic)
+Bridge -> Kafka : banking.debit-card.created.v1
+
+== 3. Pagar con tarjeta ==
+User -> Ctrl : POST /api/v1/debit-cards/{id}/payments
+Ctrl -> Svc : pay(command)
+Svc -> DB : UPDATE card_usage SET available_amount con version
+alt concurrencia (409)
+  DB --> Svc : OptimisticLockingFailureException
+  Svc --> User : 409 Concurrent modification
+else exito
+  Svc -> Bridge : publishPaymentRequested (boundedElastic)
+  Bridge -> Kafka : banking.debit-card.payment-requested.v1
+  Svc --> User : 201 PaymentReceipt
+end
+@enduml

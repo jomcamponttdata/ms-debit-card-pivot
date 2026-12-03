@@ -1,0 +1,69 @@
+spring:
+  application:
+    name: debit-card-service
+  config:
+    import: optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  cloud:
+    function:
+      definition: accountIn;primaryChangedIn
+    stream:
+      kafka:
+        binder:
+          configuration:
+            useNativeDecoding: true
+        bindings:
+          accountIn-in-0:
+            consumer:
+              autoOffsetReset: earliest
+          primaryChangedIn-in-0:
+            consumer:
+              autoOffsetReset: earliest
+      bindings:
+        cardCreatedOut-out-0:
+          destination: banking.debit-card.created.v1
+        paymentOut-out-0:
+          destination: banking.debit-card.payment-requested.v1
+        accountIn-in-0:
+          destination: banking.account.opened.v1
+          group: ${DEBIT_CARD_ACCOUNT_GROUP:debit-card-account}
+          consumer:
+            autoOffsetReset: earliest
+        primaryChangedIn-in-0:
+          destination: banking.account.primary-changed.v1
+          group: ${DEBIT_CARD_PRIMARY_GROUP:debit-card-primary}
+          consumer:
+            autoOffsetReset: earliest
+  r2dbc:
+    url: ${DEBIT_CARD_R2DBC_URL:r2dbc:postgresql://localhost:5432/debit_card_db}
+    username: ${DEBIT_CARD_DB_USERNAME:banking}
+    password: ${DEBIT_CARD_DB_PASSWORD:banking}
+  sql:
+    init:
+      mode: always
+server:
+  port: ${DEBIT_CARD_SERVICE_PORT:8087}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+logging:
+  level:
+    com.pivot.banking.debitcard: INFO
+banking:
+  cache:
+    account-snapshot-ttl: ${ACCOUNT_SNAPSHOT_TTL:24h}
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_SERVER_URL:http://localhost:8761/eureka/}
+    register-with-eureka: true
+    fetch-registry: true
+  instance:
+    prefer-ip-address: true

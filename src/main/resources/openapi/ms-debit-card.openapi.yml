@@ -1,0 +1,308 @@
+openapi: 3.0.3
+info:
+  title: ms-debit-card API
+  version: 1.0.0
+  description: |
+    Debit cards issued against a customer's primary bank account.
+
+    Conventions:
+    - Amounts are decimals with two fraction digits (`multipleOf: 0.01`) plus an ISO 4217 `currency`.
+      Generators must map them to BigDecimal, never to floating point.
+    - List endpoints can be consumed as `application/json` (array) or `application/x-ndjson`.
+    - Errors follow RFC 7807 (`application/problem+json`): 400 validation, 404 not found,
+      409 concurrent modification, 422 business rule violated.
+    - The trusted payer is the X-Customer-Id header injected by the API gateway from the JWT
+      customer_id claim. A client-supplied value is overwritten or stripped by the gateway.
+      Only the cardholder may pay with a debit card.
+    - The service never calls other microservices by REST. Primary accounts come from the
+      banking.account.opened.v1 Kafka event. If that snapshot has not arrived, card issuance
+      is rejected with 422. Payments publish banking.debit-card.payment-requested.v1.
+servers:
+  - url: http://localhost:8087
+    description: ms-debit-card (local)
+
+tags:
+  - name: Debit Cards
+    description: Debit cards linked to primary bank accounts
+
+paths:
+  /api/v1/debit-cards:
+    get:
+      tags: [Debit Cards]
+      operationId: findAllDebitCards
+      summary: List debit cards
+      parameters:
+        - name: customerId
+          in: query
+          required: false
+          description: Optional cardholder filter.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Debit cards found
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DebitCard'
+            application/x-ndjson:
+              schema:
+                $ref: '#/components/schemas/DebitCard'
+    post:
+      tags: [Debit Cards]
+      operationId: createDebitCard
+      summary: Issue a debit card
+      description: |
+        The card is associated with the customer's primary bank account. The account id is
+        supplied explicitly and validated against the locally consumed primary-account
+        snapshot. No REST call to ms-account is performed. If the account event has not
+        arrived yet, issuance is rejected with 422.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebitCardCreateRequest'
+      responses:
+        '201':
+          description: Debit card issued
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DebitCard'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+  /api/v1/debit-cards/{cardId}:
+    parameters:
+      - $ref: '#/components/parameters/CardId'
+    get:
+      tags: [Debit Cards]
+      operationId: findDebitCardById
+      summary: Get a debit card by id
+      responses:
+        '200':
+          description: Debit card found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DebitCard'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/debit-cards/{cardId}/payments:
+    parameters:
+      - $ref: '#/components/parameters/CardId'
+    post:
+      tags: [Debit Cards]
+      operationId: payDebitCard
+      summary: Pay with a debit card
+      description: |
+        Reduces the card's local available balance and publishes a payment-requested Kafka
+        event. The downstream movement is recorded by a consumer of that event. Only the
+        cardholder identified by the trusted X-Customer-Id header may pay with the card.
+      parameters:
+        - $ref: '#/components/parameters/CustomerIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebitCardPaymentRequest'
+      responses:
+        '201':
+          description: Payment requested
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentReceipt'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
+
+components:
+  parameters:
+    CardId:
+      name: cardId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CustomerIdHeader:
+      name: X-Customer-Id
+      in: header
+      required: true
+      description: Authenticated cardholder injected by the gateway
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Invalid request (validation errors)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Concurrent modification (retry the request)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    BusinessRuleViolation:
+      description: A business rule was violated
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    DebitCardCreateRequest:
+      type: object
+      required: [customerId, accountId, holderName]
+      properties:
+        customerId:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+          description: Id of the customer's primary bank account
+        holderName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: Jane Doe
+    DebitCardPaymentRequest:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          $ref: '#/components/schemas/PositiveAmount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        description:
+          type: string
+          maxLength: 200
+          example: Grocery purchase
+    DebitCard:
+      type: object
+      required: [id, customerId, accountId, cardNumber, holderName, active, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        cardNumber:
+          type: string
+          description: Masked card number
+          example: '**** **** **** 1234'
+        holderName:
+          type: string
+          example: Jane Doe
+        active:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    PaymentReceipt:
+      type: object
+      required: [cardId, customerId, accountId, amount, currency, correlationId, createdAt]
+      properties:
+        cardId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/PositiveAmount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        description:
+          type: string
+        correlationId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+      description: ISO 4217 currency code
+      default: PEN
+      example: PEN
+    Amount:
+      type: number
+      minimum: 0
+      multipleOf: 0.01
+      description: Decimal amount with two fraction digits (BigDecimal, not floating point)
+      example: 1250.50
+    PositiveAmount:
+      type: number
+      minimum: 0.01
+      multipleOf: 0.01
+      description: Strictly positive decimal amount with two fraction digits
+      example: 100.00
+    Problem:
+      type: object
+      description: RFC 7807 problem details
+      required: [status, title]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+          example: about:blank
+        title:
+          type: string
+          example: Business rule violated
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: string
+        instance:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        errors:
+          type: array
+          description: Field-level validation errors (400)
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              message:
+                type: string

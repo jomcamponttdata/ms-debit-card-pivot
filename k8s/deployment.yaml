@@ -1,0 +1,102 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: debit-card-service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: debit-card-service
+  labels:
+    app: debit-card-service
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: debit-card-service
+  template:
+    metadata:
+      labels:
+        app: debit-card-service
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/address: http://vault.default.svc:8200
+        vault.hashicorp.com/agent-image: hashicorp/vault:1.18.3
+        vault.hashicorp.com/role: REPLACE_ROLE
+        vault.hashicorp.com/agent-inject-secret-env: secret/data/banking/debit-card-service/config
+        vault.hashicorp.com/agent-inject-file-env: env
+        vault.hashicorp.com/agent-inject-template-env: |
+          {{- with secret "secret/data/banking/debit-card-service/config" -}}
+          {{- range $key, $value := .Data.data }}
+          {{ $key }}={{ $value }}
+          {{- end }}
+          {{- end }}
+    spec:
+      serviceAccountName: debit-card-service
+      containers:
+        - name: debit-card-service
+          image: REPLACE_ME
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args: ["set -a; if [ -f /vault/secrets/env ]; then . /vault/secrets/env; fi; set +a; exec java $JAVA_OPTS -jar /app/app.jar"]
+          ports:
+            - name: http
+              containerPort: 8087
+          envFrom:
+            - configMapRef:
+                name: debit-card-service-config
+                optional: true
+          env:
+            - name: CONFIG_SERVER_URL
+              value: "http://config-server:8888"
+            - name: EUREKA_SERVER_URL
+              value: "http://eureka-server:8761/eureka/"
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: "banking-kafka:9092"
+            - name: REDIS_HOST
+              value: "banking-redis"
+            - name: REDIS_PORT
+              value: "6379"
+            - name: DEBIT_CARD_R2DBC_URL
+              value: "r2dbc:postgresql://postgres:5432/debit_card_db"
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            initialDelaySeconds: 40
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: debit-card-service
+  labels:
+    app: debit-card-service
+spec:
+  type: ClusterIP
+  selector:
+    app: debit-card-service
+  ports:
+    - name: http
+      port: 8087
+      targetPort: http

@@ -1,0 +1,56 @@
+@startuml 14-class-ms-debit-card
+title ms-debit-card - modelo de dominio y read model (final)
+
+class "DebitCard" as Card {
+  +id: UUID
+  +customerId: UUID
+  +accountId: UUID
+  +cardNumber: String
+  +holderName: String
+  +active: boolean
+  +version: Long
+  +create(...)
+}
+class "CardUsage" as Usage {
+  +cardId: UUID
+  +availableBalance: Money
+  +version: Long
+  +create(cardId, balance)
+  +spend(amount): CardUsage
+  +withVersion(v): CardUsage
+}
+class "AccountSnapshot" as Snap {
+  +accountId: UUID
+  +customerId: UUID
+  +availableBalance: Money
+  +primaryAccount: boolean
+}
+class "AccountOpenedEvent" as Opened {
+  +toSnapshot(): AccountSnapshot
+}
+class "AccountPrimaryChangedEvent" as Changed {
+  +previousPrimaryAccountId: UUID
+  +toSnapshot(): AccountSnapshot
+}
+interface "AccountSnapshotPort" as Port
+interface "AccountSnapshotStore" as Store
+class "RedisAccountSnapshotAdapter" as Cache
+class "R2dbcAccountSnapshotAdapter" as Db
+class "AccountSnapshotApplicationService" as Svc
+class "PrimaryAccountChangedConsumer" as Consumer
+
+Card *-- Usage
+Opened ..> Snap
+Changed ..> Snap
+Port <|.. Cache
+Store <|.. Db
+Cache --> Store : cache-aside + TTL
+Svc --> Port
+Consumer --> Svc
+
+note bottom of Cache
+  account_snapshots en PostgreSQL es la fuente;
+  Redis es cache con ACCOUNT_SNAPSHOT_TTL.
+  No hay fallback en memoria.
+end note
+@enduml
